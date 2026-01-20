@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>消消乐version2</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', sans-serif;
+            background-color: #2c3e50;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden; /* 防止掉落时出现滚动条 */
+            color: white;
+        }
+
+        h2 { margin-bottom: 10px; text-shadow: 2px 2px 4px rgba(0,0,0,0.5); }
+
+        .game-area {
+            position: relative;
+            width: 580px; /* 8 * 70 + 边距 */
+            height: 650px;
+            background: #34495e;
+            border-radius: 15px;
+            box-shadow: 0 15px 30px rgba(0,0,0,0.5);
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .header {
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            padding: 0 20px;
+            box-sizing: border-box;
+            margin-bottom: 10px;
+            font-size: 24px;
+            font-weight: bold;
+        }
+
+        /* 棋盘容器：注意是 relative，为了让里面的糖果 absolute */
+        .board {
+            width: 560px;  /* 8 cols * 70px */
+            height: 560px; /* 8 rows * 70px */
+            background-color: #2c3e50;
+            border-radius: 8px;
+            position: relative; /* 关键 */
+            overflow: hidden;   /* 关键：隐藏从上方掉下来的球 */
+            border: 4px solid #7f8c8d;
+        }
+
+        /* 糖果样式 - 绝对定位 */
+        .candy {
+            width: 60px;
+            height: 60px;
+            position: absolute; /* 绝对定位，实现自由移动 */
+            border-radius: 50%;
+            cursor: pointer;
+            box-shadow: inset -5px -5px 15px rgba(0,0,0,0.3), 
+                        inset 5px 5px 15px rgba(255,255,255,0.4),
+                        2px 2px 5px rgba(0,0,0,0.4);
+            z-index: 10;
+            /* 关键：所有位置变化都会有 0.3秒 的过渡动画 */
+            transition: top 0.4s cubic-bezier(0.5, 0.05, 0.1, 1), 
+                        left 0.3s ease-in-out, 
+                        transform 0.2s;
+        }
+
+        .candy:hover { filter: brightness(1.2); }
+        
+        /* 选中状态 */
+        .candy.selected {
+            border: 3px solid #fff;
+            box-sizing: border-box;
+            filter: brightness(1.2);
+            transform: scale(1.1);
+            z-index: 20; /* 选中时浮起来 */
+        }
+
+        /* 消除时的动画 */
+        .candy.remove {
+            transform: scale(0);
+            opacity: 0;
+            transition: transform 0.3s, opacity 0.3s;
+        }
+
+        /* 颜色定义 */
+        .type-0 { background: radial-gradient(circle at 35% 35%, #ff7675, #c0392b); }
+        .type-1 { background: radial-gradient(circle at 35% 35%, #ffeaa7, #f39c12); }
+        .type-2 { background: radial-gradient(circle at 35% 35%, #74b9ff, #0984e3); }
+        .type-3 { background: radial-gradient(circle at 35% 35%, #55efc4, #00b894); }
+        .type-4 { background: radial-gradient(circle at 35% 35%, #a29bfe, #6c5ce7); }
+        .type-5 { background: radial-gradient(circle at 35% 35%, #fab1a0, #e17055); }
+
+        .btn {
+            background: #e67e22; border: none; color: white; padding: 5px 15px; 
+            border-radius: 5px; cursor: pointer; font-size: 16px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="game-area">
+        <div class="header">
+            <span>Score: <span id="score">0</span></span>
+            <button class="btn" onclick="initGame()">Restart</button>
+        </div>
+        <div class="board" id="board"></div>
+    </div>
+
+    <script>
+        const BOARD_SIZE = 8;
+        const CELL_SIZE = 70;
+        const OFFSET = 5; // 糖果在格子里的微调间距
+        const COLORS = 6;
+        
+        const boardEl = document.getElementById('board');
+        const scoreEl = document.getElementById('score');
+        
+        // 逻辑网格：存储糖果对象 { type: number, el: DOMElement, id: uniqueId }
+        // 如果是 null 表示空位
+        let grid = []; 
+        let score = 0;
+        let selectedCandy = null; // {row, col}
+        let isAnimating = false;  // 动画锁，防止动画时点击
+
+        // 初始化
+        function initGame() {
+            boardEl.innerHTML = '';
+            grid = Array(BOARD_SIZE).fill(null).map(() => Array(BOARD_SIZE).fill(null));
+            score = 0;
+            scoreEl.innerText = score;
+            isAnimating = false;
+            selectedCandy = null;
+
+            // 初始填充
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                for (let r = 0; r < BOARD_SIZE; r++) {
+                    createCandy(r, c, false); // false 表示不需要掉落动画，直接出现
+                }
+            }
+
+            // 检查初始盘面是否有消除，如果有，重新生成直到稳定（为了简化，这里直接暴力递归）
+            setTimeout(checkAndRemoveMatches, 100); 
+        }
+
+        // 创建一个糖果
+        function createCandy(r, c, needFall = true) {
+            let type;
+            // 简单防开局三连逻辑
+            do {
+                type = Math.floor(Math.random() * COLORS);
+            } while (
+                (r >= 2 && grid[r-1][c]?.type === type && grid[r-2][c]?.type === type) ||
+                (c >= 2 && grid[r][c-1]?.type === type && grid[r][c-2]?.type === type)
+            );
+
+            // 如果是掉落模式（消除后补充），不需要防三连，随机即可
+            if(needFall) type = Math.floor(Math.random() * COLORS);
+
+            const el = document.createElement('div');
+            el.classList.add('candy', `type-${type}`);
+            
+            // 初始位置
+            // 如果需要掉落感，初始 top 设为负值（棋盘上方）
+            let startTop = needFall ? -CELL_SIZE * 2 : r * CELL_SIZE + OFFSET;
+            
+            el.style.left = (c * CELL_SIZE + OFFSET) + 'px';
+            el.style.top = startTop + 'px';
+            
+            // 绑定点击事件
+            // 使用闭包保存当前的引用，但因为坐标会变，我们在点击时通过 DOM 反查或 dataset
+            el.dataset.id = Math.random().toString(36).substr(2, 9);
+            el.addEventListener('click', (e) => handleCandyClick(e, el));
+
+            boardEl.appendChild(el);
+
+            const candyObj = { type: type, el: el, id: el.dataset.id };
+            grid[r][c] = candyObj;
+
+            // 如果是掉落动画，下一帧再设置正确位置，触发 CSS transition
+            if (needFall) {
+                // 强制重绘
+                requestAnimationFrame(() => {
+                    el.style.top = (r * CELL_SIZE + OFFSET) + 'px';
+                });
+            }
+
+            return candyObj;
+        }
+
+        // 处理点击
+        function handleCandyClick(e, el) {
+            if (isAnimating) return;
+
+            // 找到当前的坐标 (因为 grid 经常变，需要实时查找)
+            let pos = getCandyPos(el);
+            if (!pos) return;
+            let {r, c} = pos;
+
+            if (!selectedCandy) {
+                // 选中
+                selectedCandy = {r, c};
+                el.classList.add('selected');
+            } else {
+                // 尝试交换
+                let r1 = selectedCandy.r;
+                let c1 = selectedCandy.c;
+                
+                // 取消原来的选中样式
+                if(grid[r1][c1]) grid[r1][c1].el.classList.remove('selected');
+                selectedCandy = null;
+
+                // 如果点的是同一个，取消选中
+                if (r1 === r && c1 === c) return;
+
+                // 检查是否相邻
+                if (Math.abs(r1 - r) + Math.abs(c1 - c) === 1) {
+                    swapArgs(r1, c1, r, c);
+                } else {
+                    // 点了远处，改选新的
+                    selectedCandy = {r, c};
+                    el.classList.add('selected');
+                }
+            }
+        }
+
+        // 获取 DOM 元素在 grid 中的坐标
+        function getCandyPos(el) {
+            for(let r=0; r<BOARD_SIZE; r++) {
+                for(let c=0; c<BOARD_SIZE; c++) {
+                    if (grid[r][c] && grid[r][c].el === el) return {r, c};
+                }
+            }
+            return null;
+        }
+
+        // 交换逻辑
+        async function swapArgs(r1, c1, r2, c2) {
+            isAnimating = true;
+
+            // 1. 逻辑交换
+            let temp = grid[r1][c1];
+            grid[r1][c1] = grid[r2][c2];
+            grid[r2][c2] = temp;
+
+            // 2. 视觉位置更新
+            updateVisualPosition(grid[r1][c1], r1, c1);
+            updateVisualPosition(grid[r2][c2], r2, c2);
+
+            // 等待动画完成
+            await wait(400);
+
+            // 3. 检查匹配
+            const matches = findMatches();
+            if (matches.length > 0) {
+                await processMatches(matches);
+            } else {
+                // 无效交换，换回去
+                temp = grid[r1][c1];
+                grid[r1][c1] = grid[r2][c2];
+                grid[r2][c2] = temp;
+                updateVisualPosition(grid[r1][c1], r1, c1);
+                updateVisualPosition(grid[r2][c2], r2, c2);
+                await wait(400);
+            }
+
+            isAnimating = false;
+        }
+
+        // 更新单个糖果的 CSS 位置
+        function updateVisualPosition(candy, r, c) {
+            if (!candy) return;
+            candy.el.style.top = (r * CELL_SIZE + OFFSET) + 'px';
+            candy.el.style.left = (c * CELL_SIZE + OFFSET) + 'px';
+        }
+
+        // 查找所有匹配
+        function findMatches() {
+            let matchedSet = new Set();
+            
+            // 横向
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE - 2; c++) {
+                    let type = grid[r][c]?.type;
+                    if (type == null) continue;
+                    let matchLen = 1;
+                    while (c + matchLen < BOARD_SIZE && grid[r][c + matchLen]?.type === type) {
+                        matchLen++;
+                    }
+                    if (matchLen >= 3) {
+                        for (let k = 0; k < matchLen; k++) matchedSet.add(`${r},${c+k}`);
+                        c += matchLen - 1;
+                    }
+                }
+            }
+            // 纵向
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                for (let r = 0; r < BOARD_SIZE - 2; r++) {
+                    let type = grid[r][c]?.type;
+                    if (type == null) continue;
+                    let matchLen = 1;
+                    while (r + matchLen < BOARD_SIZE && grid[r + matchLen][c]?.type === type) {
+                        matchLen++;
+                    }
+                    if (matchLen >= 3) {
+                        for (let k = 0; k < matchLen; k++) matchedSet.add(`${r+k},${c}`);
+                        r += matchLen - 1;
+                    }
+                }
+            }
+            return Array.from(matchedSet).map(str => {
+                let [r, c] = str.split(',').map(Number);
+                return {r, c};
+            });
+        }
+
+        // 处理消除和掉落的主循环
+        async function processMatches(matches) {
+            // 1. 消除动画
+            score += matches.length * 10;
+            scoreEl.innerText = score;
+
+            for (let {r, c} of matches) {
+                if(grid[r][c]) {
+                    grid[r][c].el.classList.add('remove');
+                    // 稍后从 DOM 移除
+                    let elToRemove = grid[r][c].el;
+                    setTimeout(() => { if(elToRemove.parentNode) elToRemove.remove(); }, 300);
+                    grid[r][c] = null; // 逻辑置空
+                }
+            }
+            await wait(300);
+
+            // 2. 掉落逻辑 (难点：计算每一列怎么掉)
+            await applyGravity();
+
+            // 3. 再次检查 (Combo)
+            let newMatches = findMatches();
+            if (newMatches.length > 0) {
+                await wait(400); // 稍微停顿展示掉落后的结果
+                await processMatches(newMatches);
+            }
+        }
+
+        async function applyGravity() {
+            // 按列处理
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                // 这一列现在的有效糖果列表
+                let liveCandies = [];
+                for (let r = 0; r < BOARD_SIZE; r++) {
+                    if (grid[r][c]) liveCandies.push(grid[r][c]);
+                }
+
+                // 需要补充多少个
+                let emptyCount = BOARD_SIZE - liveCandies.length;
+
+                // 先把 grid 这一列清空
+                for(let r = 0; r < BOARD_SIZE; r++) grid[r][c] = null;
+
+                // --- 步骤 A: 生成新糖果 (在上方) ---
+                for (let i = 0; i < emptyCount; i++) {
+                    let type = Math.floor(Math.random() * COLORS);
+                    let el = document.createElement('div');
+                    el.classList.add('candy', `type-${type}`);
+                    // 初始位置：在棋盘上方，依次排开
+                    // 比如缺3个，位置分别是 -210px, -140px, -70px
+                    let startY = -(emptyCount - i) * CELL_SIZE + OFFSET;
+                    
+                    el.style.left = (c * CELL_SIZE + OFFSET) + 'px';
+                    el.style.top = startY + 'px';
+                    
+                    el.dataset.id = Math.random().toString(36).substr(2, 9);
+                    el.addEventListener('click', (e) => handleCandyClick(e, el));
+                    boardEl.appendChild(el);
+
+                    grid[i][c] = { type, el, id: el.dataset.id };
+                }
+
+                // --- 步骤 B: 把旧糖果放回 grid 下方 ---
+                for (let i = 0; i < liveCandies.length; i++) {
+                    grid[emptyCount + i][c] = liveCandies[i];
+                }
+
+                // --- 步骤 C: 统一更新所有糖果的视觉位置 (触发 Transition) ---
+                // 我们使用 requestAnimationFrame 确保浏览器在上一帧渲染了新生成的糖果位置(在上方)
+                // 然后在下一帧改变 top 到实际位置，从而产生掉落动画
+            }
+            
+            // 强制浏览器回流 (Reflow) 以确保新生成的球有了初始位置
+            boardEl.offsetHeight; 
+
+            // 统一更新视觉坐标
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    if (grid[r][c]) {
+                        updateVisualPosition(grid[r][c], r, c);
+                    }
+                }
+            }
+
+            await wait(400); // 等待掉落动画结束 (CSS transition time)
+        }
+
+        async function checkAndRemoveMatches() {
+             // 仅用于开局检查
+            let matches = findMatches();
+            if(matches.length > 0) {
+               await processMatches(matches);
+            }
+        }
+
+        function wait(ms) {
+            return new Promise(resolve => setTimeout(resolve, ms));
+        }
+
+        initGame();
+
+    </script>
+</body>
+</html>
